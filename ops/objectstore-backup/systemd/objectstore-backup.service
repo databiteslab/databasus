@@ -1,0 +1,14 @@
+[Unit]
+Description=Object storage backup (copy + lock refresh)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/databasus/ops/objectstore-backup
+ExecStart=/usr/local/bin/uv run objectstore_backup.py
+StateDirectory=objectstore-backup
+# The first full copy runs for more than a day.
+TimeoutStartSec=infinity
+Nice=10
+IOSchedulingClass=idle
