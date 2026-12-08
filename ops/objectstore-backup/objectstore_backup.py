@@ -11,7 +11,7 @@ import socket
 import subprocess
 import sys
 import zlib
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -248,7 +248,10 @@ def build_rclone_command(config: Config, source: Source) -> list[str]:
     return command
 
 
-def parse_rclone_stats(log_lines: Iterable[str]) -> dict[str, int]:
+def parse_rclone_stats(
+    log_lines: Iterable[str],
+    on_progress: Callable[[dict[str, int]], None] | None = None,
+) -> dict[str, int]:
     """rclone repeats cumulative stats; the last stats line holds the totals."""
     totals = {"transfers": 0, "bytes": 0, "checks": 0, "errors": 0}
     for line in log_lines:
@@ -260,6 +263,8 @@ def parse_rclone_stats(log_lines: Iterable[str]) -> dict[str, int]:
         if isinstance(stats, dict):
             for key, previous_total in totals.items():
                 totals[key] = int(stats.get(key, previous_total) or 0)
+            if on_progress is not None:
+                on_progress(totals)
     return totals
 
 
@@ -273,7 +278,17 @@ def copy_source(config: Config, source: Source, result: SourceResult) -> None:
         stderr=subprocess.PIPE,
         text=True,
     ) as process:
-        stats = parse_rclone_stats(process.stderr or [])
+        stats = parse_rclone_stats(
+            process.stderr or [],
+            lambda totals: LOGGER.info(
+                "%s: %s files, %.1f GB copied, %s checked, %s errors so far",
+                source.name,
+                totals["transfers"],
+                totals["bytes"] / 1e9,
+                totals["checks"],
+                totals["errors"],
+            ),
+        )
     result.files_copied = stats["transfers"]
     result.bytes_copied = stats["bytes"]
     result.files_checked = stats["checks"]

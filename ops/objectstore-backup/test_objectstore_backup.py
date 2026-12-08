@@ -147,12 +147,17 @@ def test_parse_rclone_stats_uses_last_cumulative_line() -> None:
         ),
     ]
 
-    assert backup.parse_rclone_stats(log_lines) == {
+    progress: list[int] = []
+
+    assert backup.parse_rclone_stats(
+        log_lines, lambda totals: progress.append(totals["transfers"])
+    ) == {
         "transfers": 7,
         "bytes": 70,
         "checks": 9,
         "errors": 1,
     }
+    assert progress == [3, 7]
 
 
 def test_rclone_command_copies_and_never_syncs(tmp_path: Path) -> None:
