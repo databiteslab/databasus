@@ -65,6 +65,7 @@ class Config:
     rclone_binary: str
     rclone_transfers: int
     rclone_checkers: int
+    is_rclone_fast_list_enabled: bool
     lock_retention_days: int
     lock_cycle_days: int
     lock_workers: int
@@ -173,6 +174,7 @@ def load_config() -> Config:
         rclone_binary=os.environ.get("RCLONE_BINARY", "").strip() or "rclone",
         rclone_transfers=read_int_env("RCLONE_TRANSFERS", 16),
         rclone_checkers=read_int_env("RCLONE_CHECKERS", 32),
+        is_rclone_fast_list_enabled=read_bool_env("RCLONE_FAST_LIST", False),
         lock_retention_days=lock_retention_days,
         lock_cycle_days=lock_cycle_days,
         lock_workers=read_int_env("LOCK_WORKERS", 32),
@@ -226,7 +228,6 @@ def build_rclone_command(config: Config, source: Source) -> list[str]:
         f"DST:{source.target.bucket}/{source.target_prefix}",
         # ETag comparison comes from the listing; modtime would need one HEAD per object.
         "--checksum",
-        "--fast-list",
         "--transfers",
         str(config.rclone_transfers),
         "--checkers",
@@ -239,6 +240,9 @@ def build_rclone_command(config: Config, source: Source) -> list[str]:
         "--stats-log-level",
         "NOTICE",
     ]
+    if config.is_rclone_fast_list_enabled:
+        # Holds the whole listing of both buckets in memory: about 1 GB per million objects.
+        command.append("--fast-list")
     if config.is_dry_run:
         command.append("--dry-run")
     return command

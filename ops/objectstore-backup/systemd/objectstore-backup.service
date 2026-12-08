@@ -11,4 +11,7 @@ StateDirectory=objectstore-backup
 # The first full copy runs for more than a day.
 TimeoutStartSec=infinity
 Nice=10
+# The host has 3.5 GB RAM and also runs Databasus: the job is stopped before the host runs out.
+MemoryHigh=1536M
+MemoryMax=2G
 IOSchedulingClass=idle

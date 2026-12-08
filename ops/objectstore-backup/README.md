@@ -81,7 +81,7 @@ it by hand before enabling the timer; a second start exits immediately while the
 lock file `/tmp/objectstore-backup.lock` is held:
 
 ```bash
-systemd-run --unit objectstore-backup-initial --working-directory "$PWD" uv run objectstore_backup.py
+systemd-run --unit objectstore-backup-initial -p MemoryHigh=1536M -p MemoryMax=2G --working-directory "$PWD" uv run objectstore_backup.py
 ```
 
 Nightly timer:
@@ -123,6 +123,7 @@ the CRM under System → Backup → Restore-Tests (type "Datei aus Object Storag
 | `CRM_REPORT_URL` / `CRM_REPORT_TOKEN` | empty | Run report endpoint and its shared token |
 | `HEALTHCHECK_URL` | empty | Cron monitor, called with `?status=ok` or `error` |
 | `RCLONE_BINARY` / `RCLONE_TRANSFERS` / `RCLONE_CHECKERS` | `rclone` / `16` / `32` | rclone tuning |
+| `RCLONE_FAST_LIST` | `false` | Fewer list requests, but the whole listing of both buckets is held in memory (about 1 GB per million objects). Leave off on the backup host (3.5 GB RAM, 1.8 million objects) |
 | `DRY_RUN` | `false` | No writes to the backup bucket |
 
 ## Notes

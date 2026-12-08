@@ -53,6 +53,7 @@ def make_config(tmp_path: Path, **overrides: Any) -> backup.Config:
         "rclone_binary": "rclone",
         "rclone_transfers": 16,
         "rclone_checkers": 32,
+        "is_rclone_fast_list_enabled": False,
         "lock_retention_days": 30,
         "lock_cycle_days": 14,
         "lock_workers": 4,
@@ -162,6 +163,7 @@ def test_rclone_command_copies_and_never_syncs(tmp_path: Path) -> None:
     assert "sync" not in command
     assert command[2:4] == ["SRC:bucket", "DST:bucket/databites"]
     assert "--dry-run" in command
+    assert "--fast-list" not in command
     assert "secret" not in " ".join(command)
 
 
