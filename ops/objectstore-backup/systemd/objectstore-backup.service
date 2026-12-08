@@ -6,7 +6,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=/opt/databasus/ops/objectstore-backup
-ExecStart=/usr/local/bin/uv run objectstore_backup.py
+ExecStart=/usr/bin/uv run --frozen --no-dev objectstore_backup.py
 StateDirectory=objectstore-backup
 # The first full copy runs for more than a day.
 TimeoutStartSec=infinity

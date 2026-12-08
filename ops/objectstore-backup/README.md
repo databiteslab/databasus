@@ -57,11 +57,12 @@ rule (`NoncurrentVersionExpiration`, 30 days) if the provider supports it.
 
 ## Setup
 
-Needs `rclone` and `uv` on the host.
+Needs `rclone` and `uv` on the host (Rocky: `dnf install rclone uv`, both from
+EPEL). On db-backup the folder lives in `/opt/databasus/ops/objectstore-backup`.
 
 ```bash
 cd ops/objectstore-backup
-uv sync
+uv sync --frozen --no-dev
 cp .env.example .env
 chmod 600 .env
 # fill in .env
@@ -81,7 +82,7 @@ it by hand before enabling the timer; a second start exits immediately while the
 lock file `/tmp/objectstore-backup.lock` is held:
 
 ```bash
-systemd-run --unit objectstore-backup-initial -p MemoryHigh=1536M -p MemoryMax=2G --working-directory "$PWD" uv run objectstore_backup.py
+systemd-run --unit objectstore-backup-initial -p MemoryHigh=1536M -p MemoryMax=2G --working-directory "$PWD" /usr/bin/uv run --frozen --no-dev objectstore_backup.py
 ```
 
 Nightly timer:
