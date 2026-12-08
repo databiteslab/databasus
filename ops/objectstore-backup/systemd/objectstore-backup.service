@@ -1,0 +1,17 @@
+[Unit]
+Description=Object storage backup (copy + lock refresh)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/databasus/ops/objectstore-backup
+ExecStart=/usr/bin/uv run --frozen --no-dev objectstore_backup.py
+StateDirectory=objectstore-backup
+# The first full copy runs for more than a day.
+TimeoutStartSec=infinity
+Nice=10
+# The host has 3.5 GB RAM and also runs Databasus: the job is stopped before the host runs out.
+MemoryHigh=1536M
+MemoryMax=2G
+IOSchedulingClass=idle
