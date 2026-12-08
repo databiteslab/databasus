@@ -43,9 +43,13 @@ def make_config(tmp_path: Path, **overrides: Any) -> backup.Config:
     )
     values: dict[str, Any] = {
         "sources": [
-            backup.Source(name="databites", s3=endpoint, target_prefix="databites")
+            backup.Source(
+                name="databites",
+                s3=endpoint,
+                target=endpoint,
+                target_prefix="databites",
+            )
         ],
-        "target": endpoint,
         "rclone_binary": "rclone",
         "rclone_transfers": 16,
         "rclone_checkers": 32,
@@ -184,6 +188,7 @@ def test_prune_orphans_deletes_only_expired_locks(tmp_path: Path) -> None:
     backup.prune_orphans(
         make_config(tmp_path),
         client,
+        "bucket",
         make_versions("a/expired.pdf", "a/locked.pdf"),
         result,
         NOW,
@@ -201,7 +206,7 @@ def test_prune_orphans_refuses_mass_deletion(tmp_path: Path) -> None:
     )
     result = backup.SourceResult(name="databites", bucket="bucket")
 
-    backup.prune_orphans(make_config(tmp_path), client, orphans, result, NOW)
+    backup.prune_orphans(make_config(tmp_path), client, "bucket", orphans, result, NOW)
 
     assert client.deleted_keys == []
     assert result.status == backup.STATUS_PARTIAL
@@ -216,6 +221,7 @@ def test_prune_orphans_does_nothing_when_disabled(tmp_path: Path) -> None:
     backup.prune_orphans(
         make_config(tmp_path, is_orphan_pruning_enabled=False),
         client,
+        "bucket",
         orphans,
         result,
         NOW,
@@ -249,3 +255,114 @@ def test_report_status_summarizes_sources() -> None:
     assert report["status"] == backup.STATUS_PARTIAL
     assert [source["name"] for source in report["sources"]] == ["a", "b"]
     assert json.dumps(report)
+
+
+class FakeLockConfigClient:
+    def __init__(self, configuration: dict[str, Any] | None) -> None:
+        self.configuration = configuration
+        self.put_requests: list[dict[str, Any]] = []
+
+    def get_object_lock_configuration(self, **request: Any) -> dict[str, Any]:
+        if self.configuration is None:
+            raise ClientError(
+                {"Error": {"Code": "ObjectLockConfigurationNotFoundError"}},
+                "GetObjectLockConfiguration",
+            )
+        return {"ObjectLockConfiguration": self.configuration}
+
+    def put_object_lock_configuration(self, **request: Any) -> None:
+        self.put_requests.append(request)
+        self.configuration = request["ObjectLockConfiguration"]
+
+
+LOCKED_CONFIGURATION = {
+    "ObjectLockEnabled": "Enabled",
+    "Rule": {"DefaultRetention": {"Mode": "COMPLIANCE", "Days": 30}},
+}
+
+
+def set_source_env(monkeypatch: Any, name: str) -> None:
+    for field_name in ("ENDPOINT", "REGION", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(f"{name}_{field_name}", "https://example.invalid")
+    monkeypatch.setenv(f"{name}_BUCKET", name.lower())
+
+
+def test_load_config_picks_one_target_per_source(monkeypatch: Any) -> None:
+    monkeypatch.setenv("SOURCES", "databites,ats,personalakte")
+    for name in ("SOURCE_DATABITES", "SOURCE_ATS", "SOURCE_PERSONALAKTE"):
+        set_source_env(monkeypatch, name)
+    for name in ("TARGET_FSN1", "TARGET_NBG1"):
+        set_source_env(monkeypatch, name)
+    monkeypatch.setenv("SOURCE_DATABITES_TARGET", "fsn1")
+    monkeypatch.setenv("SOURCE_ATS_TARGET", "nbg1")
+    monkeypatch.setenv("SOURCE_PERSONALAKTE_TARGET", "nbg1")
+
+    config = backup.load_config()
+
+    assert [source.target.bucket for source in config.sources] == [
+        "target_fsn1",
+        "target_nbg1",
+        "target_nbg1",
+    ]
+    assert [target.bucket for target in backup.list_distinct_targets(config)] == [
+        "target_fsn1",
+        "target_nbg1",
+    ]
+    command = backup.build_rclone_command(config, config.sources[1])
+    assert command[3] == "DST:target_nbg1/ats"
+
+
+def test_load_config_falls_back_to_default_target(monkeypatch: Any) -> None:
+    monkeypatch.setenv("SOURCES", "databites")
+    set_source_env(monkeypatch, "SOURCE_DATABITES")
+    set_source_env(monkeypatch, "TARGET")
+    monkeypatch.delenv("SOURCE_DATABITES_TARGET", raising=False)
+
+    assert backup.load_config().sources[0].target.bucket == "target"
+
+
+def test_has_default_lock_rule_requires_compliance_rule() -> None:
+    assert backup.has_default_lock_rule(FakeLockConfigClient(LOCKED_CONFIGURATION), "b")
+    assert not backup.has_default_lock_rule(FakeLockConfigClient(None), "b")
+    assert not backup.has_default_lock_rule(
+        FakeLockConfigClient({"ObjectLockEnabled": "Enabled"}), "b"
+    )
+    assert not backup.has_default_lock_rule(
+        FakeLockConfigClient(
+            {
+                "ObjectLockEnabled": "Enabled",
+                "Rule": {"DefaultRetention": {"Mode": "GOVERNANCE", "Days": 30}},
+            },
+        ),
+        "b",
+    )
+
+
+def test_set_up_targets_sets_missing_rule_and_keeps_existing(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    unlocked = FakeLockConfigClient({"ObjectLockEnabled": "Enabled"})
+    monkeypatch.setattr(backup, "create_s3_client", lambda *_: unlocked)
+
+    assert backup.set_up_targets(make_config(tmp_path)) == 0
+    assert unlocked.put_requests[0]["ObjectLockConfiguration"] == LOCKED_CONFIGURATION
+
+    assert backup.set_up_targets(make_config(tmp_path)) == 0
+    assert len(unlocked.put_requests) == 1
+
+
+def test_back_up_source_refuses_target_without_lock_rule(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(
+        backup, "create_s3_client", lambda *_: FakeLockConfigClient(None)
+    )
+    monkeypatch.setattr(
+        backup, "copy_source", lambda *_: (_ for _ in ()).throw(AssertionError)
+    )
+    config = make_config(tmp_path)
+
+    result = backup.back_up_source(config, config.sources[0], NOW)
+
+    assert result.status == backup.STATUS_FAILED
+    assert "--setup-targets" in result.messages[0]

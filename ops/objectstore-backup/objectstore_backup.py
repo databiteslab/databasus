@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 import os
@@ -31,6 +32,14 @@ STATUS_PARTIAL = "partial"
 STATUS_FAILED = "failed"
 STATUS_SKIPPED = "skipped"
 RETENTION_MODE = "COMPLIANCE"
+LOCK_CONFIG_MISSING_CODES = {
+    "NoSuchObjectLockConfiguration",
+    "ObjectLockConfigurationNotFoundError",
+}
+
+
+class TargetNotLockedError(Exception):
+    pass
 
 
 @dataclass(frozen=True)
@@ -46,13 +55,13 @@ class S3Endpoint:
 class Source:
     name: str
     s3: S3Endpoint
+    target: S3Endpoint
     target_prefix: str
 
 
 @dataclass(frozen=True)
 class Config:
     sources: list[Source]
-    target: S3Endpoint
     rclone_binary: str
     rclone_transfers: int
     rclone_checkers: int
@@ -72,6 +81,7 @@ class Config:
 class SourceResult:
     name: str
     bucket: str
+    target_bucket: str = ""
     status: str = STATUS_SUCCESS
     files_copied: int = 0
     bytes_copied: int = 0
@@ -131,8 +141,16 @@ def load_config() -> Config:
         name.strip() for name in require_env("SOURCES").split(",") if name.strip()
     ]
     sources: list[Source] = []
+    targets_by_env_prefix: dict[str, S3Endpoint] = {}
     for name in source_names:
         env_prefix = f"SOURCE_{name.upper()}"
+        # SOURCE_<NAME>_TARGET=FSN1 selects the TARGET_FSN1_* block; without it TARGET_*.
+        target_name = os.environ.get(f"{env_prefix}_TARGET", "").strip().upper()
+        target_env_prefix = f"TARGET_{target_name}" if target_name else "TARGET"
+        if target_env_prefix not in targets_by_env_prefix:
+            targets_by_env_prefix[target_env_prefix] = load_s3_endpoint(
+                target_env_prefix
+            )
         target_prefix = (
             os.environ.get(f"{env_prefix}_TARGET_PREFIX", "").strip() or name.lower()
         )
@@ -140,6 +158,7 @@ def load_config() -> Config:
             Source(
                 name=name.lower(),
                 s3=load_s3_endpoint(env_prefix),
+                target=targets_by_env_prefix[target_env_prefix],
                 target_prefix=target_prefix.strip("/"),
             ),
         )
@@ -151,7 +170,6 @@ def load_config() -> Config:
 
     return Config(
         sources=sources,
-        target=load_s3_endpoint("TARGET"),
         rclone_binary=os.environ.get("RCLONE_BINARY", "").strip() or "rclone",
         rclone_transfers=read_int_env("RCLONE_TRANSFERS", 16),
         rclone_checkers=read_int_env("RCLONE_CHECKERS", 32),
@@ -187,10 +205,10 @@ def create_s3_client(s3: S3Endpoint, max_connections: int = 10) -> Any:
     )
 
 
-def build_rclone_env(source: Source, target: S3Endpoint) -> dict[str, str]:
+def build_rclone_env(source: Source) -> dict[str, str]:
     """Pass both remotes through the environment so no secret reaches argv or disk."""
     env = dict(os.environ)
-    for remote, s3 in (("SRC", source.s3), ("DST", target)):
+    for remote, s3 in (("SRC", source.s3), ("DST", source.target)):
         env[f"RCLONE_CONFIG_{remote}_TYPE"] = "s3"
         env[f"RCLONE_CONFIG_{remote}_PROVIDER"] = "Other"
         env[f"RCLONE_CONFIG_{remote}_ENDPOINT"] = s3.endpoint
@@ -205,7 +223,7 @@ def build_rclone_command(config: Config, source: Source) -> list[str]:
         config.rclone_binary,
         "copy",
         f"SRC:{source.s3.bucket}",
-        f"DST:{config.target.bucket}/{source.target_prefix}",
+        f"DST:{source.target.bucket}/{source.target_prefix}",
         # ETag comparison comes from the listing; modtime would need one HEAD per object.
         "--checksum",
         "--fast-list",
@@ -244,7 +262,7 @@ def parse_rclone_stats(log_lines: Iterable[str]) -> dict[str, int]:
 def copy_source(config: Config, source: Source, result: SourceResult) -> None:
     process = subprocess.run(
         build_rclone_command(config, source),
-        env=build_rclone_env(source, config.target),
+        env=build_rclone_env(source),
         capture_output=True,
         text=True,
         check=False,
@@ -357,10 +375,7 @@ def is_lock_expired(
         )
     except ClientError as error:
         code = error.response.get("Error", {}).get("Code", "")
-        return code in {
-            "NoSuchObjectLockConfiguration",
-            "ObjectLockConfigurationNotFoundError",
-        }
+        return code in LOCK_CONFIG_MISSING_CODES
     retain_until = retention.get("Retention", {}).get("RetainUntilDate")
     return retain_until is None or retain_until <= now
 
@@ -369,7 +384,7 @@ def refresh_locks(
     config: Config, source: Source, result: SourceResult, now: datetime
 ) -> None:
     source_client = create_s3_client(source.s3)
-    target_client = create_s3_client(config.target, max_connections=config.lock_workers)
+    target_client = create_s3_client(source.target, max_connections=config.lock_workers)
     today = now.date()
     due_slots = get_due_slots(
         today,
@@ -383,7 +398,7 @@ def refresh_locks(
     matches = match_target_versions(
         list_source_keys(source_client, source.s3.bucket),
         list_latest_target_versions(
-            target_client, config.target.bucket, source.target_prefix
+            target_client, source.target.bucket, source.target_prefix
         ),
         source.target_prefix,
     )
@@ -404,7 +419,7 @@ def refresh_locks(
         outcomes = list(
             executor.map(
                 lambda version: extend_lock(
-                    target_client, config.target.bucket, version, retain_until
+                    target_client, source.target.bucket, version, retain_until
                 ),
                 due_versions,
             ),
@@ -417,12 +432,13 @@ def refresh_locks(
     else:
         write_last_run(config.state_path, source.name, today)
 
-    prune_orphans(config, target_client, orphans, result, now)
+    prune_orphans(config, target_client, source.target.bucket, orphans, result, now)
 
 
 def prune_orphans(
     config: Config,
     target_client: Any,
+    target_bucket: str,
     orphans: list[TargetVersion],
     result: SourceResult,
     now: datetime,
@@ -438,11 +454,11 @@ def prune_orphans(
         )
         return
     for version in orphans:
-        if not is_lock_expired(target_client, config.target.bucket, version, now):
+        if not is_lock_expired(target_client, target_bucket, version, now):
             continue
         try:
             target_client.delete_object(
-                Bucket=config.target.bucket,
+                Bucket=target_bucket,
                 Key=version.key,
                 VersionId=version.version_id,
             )
@@ -454,13 +470,87 @@ def prune_orphans(
             )
 
 
+def has_default_lock_rule(client: Any, bucket: str) -> bool:
+    """New uploads are only locked from the first second if the bucket has a default rule."""
+    try:
+        response = client.get_object_lock_configuration(Bucket=bucket)
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code", "") in LOCK_CONFIG_MISSING_CODES:
+            return False
+        raise
+    configuration = response.get("ObjectLockConfiguration", {})
+    retention = configuration.get("Rule", {}).get("DefaultRetention", {})
+    return (
+        configuration.get("ObjectLockEnabled") == "Enabled"
+        and retention.get("Mode") == RETENTION_MODE
+        and bool(retention.get("Days") or retention.get("Years"))
+    )
+
+
+def list_distinct_targets(config: Config) -> list[S3Endpoint]:
+    return list(dict.fromkeys(source.target for source in config.sources))
+
+
+def set_up_targets(config: Config) -> int:
+    """Set the default lock rule on target buckets that have none. Never changes an existing rule."""
+    exit_code = 0
+    for target in list_distinct_targets(config):
+        client = create_s3_client(target)
+        try:
+            if has_default_lock_rule(client, target.bucket):
+                LOGGER.info("%s: default lock rule already set", target.bucket)
+                continue
+            if config.is_dry_run:
+                LOGGER.info("%s: dry run, default lock rule is missing", target.bucket)
+                continue
+            client.put_object_lock_configuration(
+                Bucket=target.bucket,
+                ObjectLockConfiguration={
+                    "ObjectLockEnabled": "Enabled",
+                    "Rule": {
+                        "DefaultRetention": {
+                            "Mode": RETENTION_MODE,
+                            "Days": config.lock_retention_days,
+                        },
+                    },
+                },
+            )
+            LOGGER.info(
+                "%s: default lock rule set to %s, %s days",
+                target.bucket,
+                RETENTION_MODE,
+                config.lock_retention_days,
+            )
+        except ClientError as error:
+            exit_code = 1
+            LOGGER.error(
+                "%s: lock rule setup failed (%s)",
+                target.bucket,
+                error.response.get("Error", {}).get("Code"),
+            )
+    return exit_code
+
+
 def back_up_source(config: Config, source: Source, now: datetime) -> SourceResult:
-    result = SourceResult(name=source.name, bucket=source.s3.bucket)
+    result = SourceResult(
+        name=source.name, bucket=source.s3.bucket, target_bucket=source.target.bucket
+    )
     started = datetime.now(UTC)
     try:
+        if not has_default_lock_rule(
+            create_s3_client(source.target), source.target.bucket
+        ):
+            message = "target bucket has no default lock rule; run with --setup-targets"
+            if not config.is_dry_run:
+                raise TargetNotLockedError(message)
+            result.messages.append(message)
         copy_source(config, source, result)
         if result.status != STATUS_FAILED:
             refresh_locks(config, source, result, now)
+    except TargetNotLockedError as error:
+        result.status = STATUS_FAILED
+        result.messages.append(str(error))
+        LOGGER.error("%s: %s", source.name, error)
     except Exception as error:
         result.status = STATUS_FAILED
         result.messages.append(f"unexpected {type(error).__name__}")
@@ -565,8 +655,16 @@ def main() -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--setup-targets",
+        action="store_true",
+        help="set the default lock rule on the target buckets, then exit",
+    )
+    arguments = parser.parse_args()
     load_dotenv(Path(__file__).with_name(".env"))
-    sys.exit(run(load_config()))
+    config = load_config()
+    sys.exit(set_up_targets(config) if arguments.setup_targets else run(config))
 
 
 if __name__ == "__main__":

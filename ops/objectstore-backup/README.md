@@ -1,6 +1,6 @@
 # Object storage backup
 
-Python (`uv`) script that copies the application buckets into one backup bucket
+Python (`uv`) script that copies the application buckets into backup buckets
 protected by S3 Object Lock, keeps those locks alive, and reports every run to
 the CRM backup page. It runs on the backup host next to Databasus; it is not part
 of the Databasus container.
@@ -12,8 +12,9 @@ Design and decisions: `docs/tenantsystem/OBJECT_STORAGE_BACKUP_PLAN.md` in the
 
 For every source in `SOURCES`:
 
-1. `rclone copy` source bucket → `TARGET_BUCKET/<source name>/`. `copy`, never
-   `sync`: a deletion in the source never removes anything from the backup.
+1. `rclone copy` source bucket → `<target bucket of the source>/<source name>/`.
+   `copy`, never `sync`: a deletion in the source never removes anything from
+   the backup. A target bucket without a default lock rule is refused.
 2. Lock refresh. The bucket default lock only covers 30 days after upload, and an
    unchanged file is never uploaded again. So each night the objects of the due
    slots (`crc32(key) % LOCK_CYCLE_DAYS`) get their lock moved to
@@ -28,16 +29,28 @@ For every source in `SOURCES`:
 Afterwards the run report is posted to `CRM_REPORT_URL` and `HEALTHCHECK_URL` is
 pinged.
 
-## Target bucket (once)
+## Target buckets (once)
 
-Object Lock can only be enabled when the bucket is created. Create it in a
-separate Hetzner project so the application keys cannot see it, then:
+Every source is copied to a bucket at another location than the source. The
+buckets live in the separate Hetzner project "Backup Objectstorage", so the
+application keys cannot see them:
+
+| Source | Source location | Target bucket | Target location |
+|---|---|---|---|
+| `databites` | nbg1 | `databites-objectstore-backup-fsn1` | fsn1 |
+| `databites-ats-docs-prod` | fsn1 | `databites-objectstore-backup-nbg1` | nbg1 |
+| `databites-personalakte` | fsn1 | `databites-objectstore-backup-nbg1` | nbg1 |
+
+Object Lock can only be enabled when a bucket is created (both were created
+with it on 2026-12-08). The default rule (COMPLIANCE, `LOCK_RETENTION_DAYS`)
+cannot be set in the Hetzner console; set it once with the filled `.env`:
 
 ```bash
-aws s3api put-object-lock-configuration --bucket databites-objectstore-backup \
-  --object-lock-configuration '{"ObjectLockEnabled":"Enabled","Rule":{"DefaultRetention":{"Mode":"COMPLIANCE","Days":30}}}' \
-  --endpoint-url https://hel1.your-objectstorage.com
+uv run objectstore_backup.py --setup-targets
 ```
+
+It only adds a missing rule and never changes an existing one. With
+`DRY_RUN=true` it only reports whether the rule is there.
 
 Replaced files leave non-current versions behind. Expire them with a lifecycle
 rule (`NoncurrentVersionExpiration`, 30 days) if the provider supports it.
@@ -85,10 +98,11 @@ Logs: `journalctl -u objectstore-backup`.
 ## Restore one file
 
 ```bash
-rclone copyto DST:databites-objectstore-backup/databites/<tenant>/<file> ./restored-file
+rclone copyto DST:databites-objectstore-backup-fsn1/databites/<tenant>/<file> ./restored-file
 ```
 
-with the `DST` remote configured from the `TARGET_*` values. Record the test in
+with the `DST` remote configured from the `TARGET_FSN1_*` values (ATS and
+Personalakte: bucket `databites-objectstore-backup-nbg1`, `TARGET_NBG1_*`). Record the test in
 the CRM under System → Backup → Restore-Tests (type "Datei aus Object Storage").
 
 ## Environment
@@ -98,7 +112,8 @@ the CRM under System → Backup → Restore-Tests (type "Datei aus Object Storag
 | `SOURCES` | - | Comma-separated source names |
 | `SOURCE_<NAME>_ENDPOINT` / `_REGION` / `_ACCESS_KEY_ID` / `_SECRET_ACCESS_KEY` / `_BUCKET` | - | One block per source; endpoint must be the base endpoint, not a bucket virtual host |
 | `SOURCE_<NAME>_TARGET_PREFIX` | source name | Folder inside the backup bucket |
-| `TARGET_*` | - | Backup bucket, same five fields |
+| `SOURCE_<NAME>_TARGET` | empty | Target block of this source, e.g. `FSN1` → `TARGET_FSN1_*`; empty → `TARGET_*` |
+| `TARGET_<NAME>_*` / `TARGET_*` | - | Backup bucket, same five fields |
 | `LOCK_RETENTION_DAYS` | `30` | Lock length set on every refresh |
 | `LOCK_CYCLE_DAYS` | `14` | Every object is refreshed once per cycle; at most half the retention |
 | `LOCK_WORKERS` | `32` | Parallel lock refresh calls |
