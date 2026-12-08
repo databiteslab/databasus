@@ -234,7 +234,7 @@ def build_rclone_command(config: Config, source: Source) -> list[str]:
         str(config.rclone_checkers),
         "--use-json-log",
         "--log-level",
-        "INFO",
+        "NOTICE",
         "--stats",
         "10m",
         "--stats-log-level",
@@ -264,14 +264,16 @@ def parse_rclone_stats(log_lines: Iterable[str]) -> dict[str, int]:
 
 
 def copy_source(config: Config, source: Source, result: SourceResult) -> None:
-    process = subprocess.run(
+    # The log is read line by line: a first run or a dry run writes one line per object,
+    # and holding millions of lines would exhaust the memory of the backup host.
+    with subprocess.Popen(
         build_rclone_command(config, source),
         env=build_rclone_env(source),
-        capture_output=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
         text=True,
-        check=False,
-    )
-    stats = parse_rclone_stats(process.stderr.splitlines())
+    ) as process:
+        stats = parse_rclone_stats(process.stderr or [])
     result.files_copied = stats["transfers"]
     result.bytes_copied = stats["bytes"]
     result.files_checked = stats["checks"]

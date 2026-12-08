@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -368,3 +369,31 @@ def test_back_up_source_refuses_target_without_lock_rule(
 
     assert result.status == backup.STATUS_FAILED
     assert "--setup-targets" in result.messages[0]
+
+
+def test_copy_source_reads_a_long_rclone_log_as_a_stream(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    fake_rclone = tmp_path / "fake_rclone.py"
+    fake_rclone.write_text(
+        "import json, sys\n"
+        "for index in range(50000):\n"
+        "    print(json.dumps({'msg': 'Skipped copy', 'object': str(index)}), file=sys.stderr)\n"
+        "print(json.dumps({'stats': {'transfers': 50000, 'bytes': 5, 'checks': 7}}), file=sys.stderr)\n"
+        "sys.exit(3)\n",
+    )
+    monkeypatch.setattr(
+        backup, "build_rclone_command", lambda *_: [sys.executable, str(fake_rclone)]
+    )
+    config = make_config(tmp_path)
+    result = backup.SourceResult(name="databites", bucket="bucket")
+
+    backup.copy_source(config, config.sources[0], result)
+
+    assert (result.files_copied, result.bytes_copied, result.files_checked) == (
+        50000,
+        5,
+        7,
+    )
+    assert result.status == backup.STATUS_FAILED
+    assert result.messages == ["rclone exited with code 3"]
