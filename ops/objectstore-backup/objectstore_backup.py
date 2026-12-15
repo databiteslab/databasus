@@ -378,8 +378,7 @@ def extend_lock(
         )
     except ClientError as error:
         LOGGER.warning(
-            "lock extension failed",
-            extra={"error_code": error.response.get("Error", {}).get("Code")},
+            "lock extension failed (%s)", error.response.get("Error", {}).get("Code")
         )
         return False
     return True
@@ -412,7 +411,9 @@ def refresh_locks(
         read_last_run(config.state_path, source.name),
         config.lock_cycle_days,
     )
-    retain_until = now + timedelta(days=config.lock_retention_days)
+    # Counted from here, not from the run start: files copied in this run are already locked
+    # for the full period from their upload, and a compliance lock cannot be shortened.
+    retain_until = datetime.now(UTC) + timedelta(days=config.lock_retention_days)
 
     due_versions: list[TargetVersion] = []
     orphans: list[TargetVersion] = []

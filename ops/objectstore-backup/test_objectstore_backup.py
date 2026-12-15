@@ -402,3 +402,56 @@ def test_copy_source_reads_a_long_rclone_log_as_a_stream(
     )
     assert result.status == backup.STATUS_FAILED
     assert result.messages == ["rclone exited with code 3"]
+
+
+class FakeComplianceClient(FakeTargetClient):
+    """Rejects shortening a lock, as the storage does in COMPLIANCE mode."""
+
+    def get_object_lock_configuration(self, **request: Any) -> dict[str, Any]:
+        return {"ObjectLockConfiguration": LOCKED_CONFIGURATION}
+
+    def put_object_retention(self, **request: Any) -> None:
+        current = self.retain_until_by_key[request["Key"]]
+        if request["Retention"]["RetainUntilDate"] < current:
+            raise ClientError({"Error": {"Code": "AccessDenied"}}, "PutObjectRetention")
+        super().put_object_retention(**request)
+
+
+def test_back_up_source_extends_locks_of_files_uploaded_in_the_same_run(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    client = FakeComplianceClient()
+    run_started_at = datetime.now(UTC) - timedelta(hours=10)
+
+    def copy_new_file(*_: Any) -> None:
+        # The default rule of the bucket locks for 30 days from the upload, not the run start.
+        client.retain_until_by_key["databites/a/new.pdf"] = datetime.now(
+            UTC
+        ) + timedelta(days=30)
+
+    monkeypatch.setattr(backup, "create_s3_client", lambda *_, **__: client)
+    monkeypatch.setattr(backup, "copy_source", copy_new_file)
+    monkeypatch.setattr(backup, "list_source_keys", lambda *_: iter(["a/new.pdf"]))
+    monkeypatch.setattr(
+        backup,
+        "list_latest_target_versions",
+        lambda *_: iter(make_versions("a/new.pdf")),
+    )
+    monkeypatch.setattr(backup, "get_due_slots", lambda *_: set(range(14)))
+    config = make_config(tmp_path)
+
+    result = backup.back_up_source(config, config.sources[0], run_started_at)
+
+    assert (result.locks_extended, result.lock_errors) == (1, 0)
+    assert result.status == backup.STATUS_SUCCESS
+    assert backup.read_last_run(config.state_path, "databites") == run_started_at.date()
+
+
+def test_extend_lock_logs_the_error_code(caplog: Any) -> None:
+    client = FakeTargetClient()
+    client.failing_keys = {"databites/a/1.pdf"}
+
+    backup.extend_lock(client, "bucket", make_versions("a/1.pdf")[0], NOW)
+
+    assert "AccessDenied" in caplog.text
+    assert "a/1.pdf" not in caplog.text
