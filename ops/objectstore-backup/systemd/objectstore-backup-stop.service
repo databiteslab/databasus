@@ -1,0 +1,6 @@
+[Unit]
+Description=Stop the object storage backup before the database backups
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl stop objectstore-backup.service
