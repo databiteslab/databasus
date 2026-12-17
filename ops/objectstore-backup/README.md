@@ -85,16 +85,22 @@ lock file `/tmp/objectstore-backup.lock` is held:
 systemd-run --unit objectstore-backup-initial -p MemoryHigh=1536M -p MemoryMax=2G --working-directory "$PWD" /usr/bin/uv run --frozen --no-dev objectstore_backup.py
 ```
 
-Nightly timer:
+Daily timer:
 
 ```bash
-cp systemd/objectstore-backup.{service,timer} /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --now objectstore-backup.timer
+bash install-timers.sh
 ```
 
-Adjust `WorkingDirectory` and the `uv` path in the service file to the host.
-Logs: `journalctl -u objectstore-backup`.
+It installs the units from `systemd/` and enables two timers (all times UTC):
+
+| Time | Unit | Why |
+|---|---|---|
+| 06:00 | `objectstore-backup.timer` | After the security updates at 05:00, which are skipped while this job runs. A run takes about 14 hours |
+| 23:45 | `objectstore-backup-stop.timer` | Ends a run that is still going before the database backups start at 00:00 |
+
+A run is skipped while a `pg_dump` is active. A stopped or missed run is caught up
+by the next one. Adjust `WorkingDirectory` and the `uv` path in the service file to
+the host. Logs: `journalctl -u objectstore-backup`.
 
 ## Restore one file
 

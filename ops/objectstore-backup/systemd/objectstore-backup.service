@@ -6,12 +6,16 @@ After=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=/opt/databasus/ops/objectstore-backup
+# Database backups come first: skip this run while one is active.
+ExecCondition=/bin/sh -c '! pgrep -x pg_dump >/dev/null'
 ExecStart=/usr/bin/uv run --frozen --no-dev objectstore_backup.py
 StateDirectory=objectstore-backup
-# The first full copy runs for more than a day.
+# A run takes about 14 hours; objectstore-backup-stop.timer ends it before the database backups.
 TimeoutStartSec=infinity
 Nice=10
+IOSchedulingClass=idle
 # The host has 3.5 GB RAM and also runs Databasus: the job is stopped before the host runs out.
 MemoryHigh=1536M
 MemoryMax=2G
-IOSchedulingClass=idle
+MemorySwapMax=2G
+Environment=GOMEMLIMIT=1200MiB RCLONE_TRANSFERS=4 RCLONE_CHECKERS=8 RCLONE_BUFFER_SIZE=0 RCLONE_LIST_CUTOFF=100000

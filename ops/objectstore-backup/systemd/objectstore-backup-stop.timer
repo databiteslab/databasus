@@ -1,0 +1,9 @@
+[Unit]
+Description=Stop the object storage backup before the database backups start at 00:00 UTC
+
+[Timer]
+OnCalendar=*-*-* 23:45:00 UTC
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

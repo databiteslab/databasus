@@ -1,10 +1,12 @@
 [Unit]
-Description=Nightly object storage backup
+Description=Daily object storage backup
 
 [Timer]
-OnCalendar=*-*-* 02:30:00
-Persistent=true
+# After the security updates at 05:00 UTC, which are skipped while this job runs.
+OnCalendar=*-*-* 06:00:00 UTC
 RandomizedDelaySec=300
+# A missed run is caught up by the next one; starting it after a reboot could hit the database backups.
+Persistent=false
 
 [Install]
 WantedBy=timers.target
