@@ -97,6 +97,10 @@ Code: `backend/internal/features/backups/backups/backuping/logical/stale_session
 
 **Nicht** das öffentliche Docker-Hub-Image `databasus/databasus` für diesen Fork verwenden — dort fehlen die Databites-Anpassungen.
 
+Das Image ist privat. Auf dem Server ist einmalig `docker login ghcr.io` mit einem GitHub-Token nötig, das nur `read:packages` darf.
+
+In der Compose-Datei steht ein fester Tag (`sha-…`), nicht `latest`: Sonst ändert ein `pull` die Version unbemerkt. Für ein Update den neuen Tag eintragen, vorher das Volume sichern. Der erste Wechsel vom alten Image `ghcr.io/saurluca/databasus` läuft über [`ops/switch-image/`](ops/switch-image/README.md).
+
 Start auf dem Server:
 
 ```bash
@@ -104,7 +108,7 @@ docker compose -f docker-compose.server.yml pull
 docker compose -f docker-compose.server.yml up -d
 ```
 
-Daten/Secrets liegen im Docker-Volume `databasus-data` (unter `/databasus-data` im Container). Volume-Backups sind sensibel.
+Daten/Secrets liegen im Docker-Volume `databasus-data` (unter `/databasus-data` im Container). Auf dem Backup-Server liegt die Compose-Datei in `/data/databites`, das Volume heißt dort deshalb `databites_databasus-data`. Volume-Backups sind sensibel.
 
 ---
 
@@ -135,7 +139,7 @@ Das Skript muss auf dem Server (oder einem Cron-Host) separat ausgecheckt/kopier
 | Thema | Hinweis |
 |---|---|
 | UI/API | Port **4005** |
-| Image | Immer `ghcr.io/databiteslab/databasus:latest` (bzw. SHA-Tag) pullen |
+| Image | `ghcr.io/databiteslab/databasus` mit festem SHA-Tag, nicht `latest` |
 | Compose | `docker-compose.server.yml` ist der Produktionsweg; `docker-compose.yml` ist eher Dev/Upstream |
 | Tabellen-Exclude | In Compose pflegen; nach Änderung Container neu starten |
 | Upstream-Merge | Danach Exclude-Parsing, Watchdog-Wiring und Compose prüfen |
