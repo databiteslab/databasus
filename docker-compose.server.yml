@@ -1,11 +1,12 @@
 # Use this file on your server to run Databasus.
-# Pull the latest image and start:
+# Pull the image and start:
 #   docker compose -f docker-compose.server.yml pull
 #   docker compose -f docker-compose.server.yml up -d
 
 services:
   databasus:
-    image: ghcr.io/databiteslab/databasus:latest
+    # Fixed tag, so that a pull never changes the version unnoticed. See FORK.md.
+    image: ghcr.io/databiteslab/databasus:sha-9fd480d
     ports:
       - "4005:4005"
     volumes:
@@ -13,8 +14,9 @@ services:
     container_name: databasus
     restart: unless-stopped
     environment:
+      IS_DISABLE_ANONYMOUS_TELEMETRY: "true"
       # Comma-separated list of tables to exclude from all PostgreSQL backups
-      BACKUP_EXCLUDE_TABLES: 'public."Artikelstatistik",public."Liefertreue",public."Ware_Artikel_Woche",public."Aggregation_Filiale_Artikel_Woche",public."silk_sqlquery",public."silk_response",public."Sequence_Artikelstatistik",public."Verfuegbarkeit_Monat",public."Verfuegbarkeit_Woche",public."Aggregation_Filiale_Artikel_Monat",public."Ware_Artikel_Monat",public."ABC_Gesamt",public."Korrekturen",public."Kundenstatistik",public."Aggregation_Artikel_Tag",public."Personal_Planung",public."Ware_Warengruppe_Woche",public."Sequence_Kundenstatistik",public."Personal_Stempelzeit",public."ABC",public."Aggregation_Artikel_Woche",public."Ware_Warengruppe_Monat",public."silk_request",public."Aggregation_Filiale_Tag"'
+      BACKUP_EXCLUDE_TABLES: 'public."Artikelstatistik",public."Liefertreue",public."Ware_Artikel_Woche",public."Aggregation_Filiale_Artikel_Woche",public."silk_sqlquery",public."silk_response",public."Sequence_Artikelstatistik",public."Verfuegbarkeit_Monat",public."Verfuegbarkeit_Woche",public."Aggregation_Filiale_Artikel_Monat",public."Ware_Artikel_Monat",public."ABC_Gesamt",public."Korrekturen",public."Kundenstatistik",public."Aggregation_Artikel_Tag",public."Personal_Planung",public."Ware_Warengruppe_Woche",public."Sequence_Kundenstatistik",public."Personal_Stempelzeit",public."ABC",public."Aggregation_Artikel_Woche",public."Ware_Warengruppe_Monat",public."silk_request",public."Aggregation_Filiale_Tag",public."Planumsatz_Warengruppe_Tag"'
 
 volumes:
   databasus-data:
